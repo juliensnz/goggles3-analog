@@ -10,8 +10,9 @@ analog quad ──5.8 GHz──► TP-Link Archer T3U Plus ──USB 3──► 
 ```
 
 Proof of concept, built in an evening and flown the same night. It works: 60 fps, no dropped frames, **~7.5 ms from
-the decoded analog frame on the Mac to the picture in the goggles**, and **~31–37 ms glass to glass** (measured with
-the goggles, see the loop test). The goggles stay tethered to a Mac by USB.
+the decoded analog frame on the Mac to the picture in the goggles**, and roughly **30 ms glass to glass** on average
+(the first version, ~10 ms slower on the Mac's side, measured ~40 ms; see the loop test for what it can and can't
+show). The goggles stay tethered to a Mac by USB.
 
 From the author of [OverLap](https://overlapfpv.com), an FPV lap timer.
 
@@ -27,18 +28,23 @@ Defaults (`--encoder x264 --size 1440x1080 --bitrate 15`), medians on the real g
 | USB to the goggles | 2.2–2.6 ms (depends on bit rate) | 3.1 ms |
 | goggles decode + show | 2.2 ms | 3.1 ms |
 | **decoded on the Mac → shown on the goggles** | **~7.5 ms** | **16.5 ms** |
-| **glass to glass** (loop test below) | **~31–37 ms** | **~41–47 ms** |
+| **glass to glass**, average in flight | **~30 ms** (estimated: ~40 minus the 10 ms saved) | **~40 ms** |
+| loop test reading (black → white) | 47.9 ms | 47.3 ms |
 
 For scale: analog goggles are ~15–25 ms, DJI O3/O4 ~25–40 ms.
 
 **Glass to glass, measured with the goggles themselves:** point the quad's camera into a goggles eyepiece and run the
 loop test. The Mac flips the goggles' screen black/white and times each flip until it comes back through the camera,
-the VTX, the dongle and kepyur: the whole chain once. Detection happens on kp_live's frame arrivals, every 16.7 ms,
-so each reading is rounded up to a frame step. Both runs read **47.9 ms** black → white (x264: 38 flips, 0 missed;
-VideoToolbox: 47.3 ms on 18 of 19 flips), so both fall between 31 and 47 ms. x264 is ~10.5 ms faster on the Mac's side
-and still lands in that step, which pins it down: the first version was ~41–47 ms, the x264 one **~31–37 ms** (a real,
-busier picture adds ~2 ms of encode and USB on top). White → black reads one step later (~64 ms) because the detector
-waits for the camera's exposure to settle on dark.
+the VTX, the dongle and kepyur: the whole chain once.
+
+**Read it with care:** the camera captures a field every 16.7 ms, on the same clock kp_live hands over frames, and the
+test sends each flip right as a frame arrives. The flip therefore always hits the camera at the same point of its
+cycle, and the reading moves in whole 16.7 ms steps. Both encoders read the same step (47.9 and 47.3 ms black →
+white, 38 flips, 0 missed): the 10 ms that x264 saves on the Mac (measured from the goggles' own frame reports) stays
+inside one step. It says both are between ~31 and ~47 ms; it can't tell them apart. In flight nothing is in sync, the
+wait for the camera's next field averages half a field either way, and the 10 ms comes off the average. A version of the
+test that delays each flip by a random fraction of a field would measure that average directly (not built yet).
+White → black reads one step later (~64 ms) because the detector waits for the camera's exposure to settle on dark.
 
 ## Tuning: encoder, size and bit rate
 
