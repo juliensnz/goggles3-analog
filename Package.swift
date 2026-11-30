@@ -13,7 +13,9 @@ let package = Package(
         // The bridge protocol, the goggles setup over ADB, the encoders and a fake bridge for tests
         .target(name: "BridgeKit"),
         // kp_live frames → scaled → low-latency H.264 → the bridge; latency stats and the loop test
-        .target(name: "AnalogLink", dependencies: ["BridgeKit"]),
+        // x264, the low-latency software encoder (brew install x264; GPL-2.0-or-later)
+        .systemLibrary(name: "CX264", pkgConfig: "x264", providers: [.brew(["x264"])]),
+        .target(name: "AnalogLink", dependencies: ["BridgeKit", "CX264"]),
         .executableTarget(name: "goggles3-analog", dependencies: ["BridgeKit", "AnalogLink"]),
         .testTarget(name: "Goggles3AnalogTests", dependencies: ["BridgeKit", "AnalogLink"]),
     ],

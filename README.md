@@ -5,42 +5,63 @@ Mac streams it to the goggles over USB.
 
 ```
 analog quad ──5.8 GHz──► TP-Link Archer T3U Plus ──USB 3──► Mac ──USB──► DJI Goggles 3
-                          (kepyur: the Wi-Fi chip as        (scale, H.264,   (tinkerglass PC Display
+                          (kepyur: the Wi-Fi chip as        (scale, x264,    (tinkerglass PC Display
                            an analog receiver)               60 fps)          bridge, full screen)
 ```
 
-Proof of concept, built in an evening. It works: 60 fps, no dropped frames, **~40 ms glass to glass** (measured, see
-below). It's a desk setup (the goggles are tethered to a Mac), not something to fly a race with yet.
+Proof of concept, built in an evening and flown the same night. It works: 60 fps, no dropped frames, **~7.5 ms from
+the decoded analog frame on the Mac to the picture in the goggles**. Glass to glass was measured at ~40 ms with the
+first version (hardware encoder, 16.5 ms on the Mac's side); the current defaults should land around 30 ms (to be
+re-measured, see the loop test). The goggles stay tethered to a Mac by USB.
 
 From the author of [OverLap](https://overlapfpv.com), an FPV lap timer.
 
-## Results (Goggles 3 on fw 01.00.1600, MacBook Pro M-series, quad indoors on R8)
+## Results (Goggles 3 on fw 01.00.1600, MacBook Pro M-series, quad on R8)
 
-| Stage | Median (p95) |
-|---|---:|
-| kp_live decoded frame → read on the Mac | 0.5 ms (0.7) |
-| scale 720×480 → 1440×1080 (4:3, black side bars) | 2.6 ms (2.8) |
-| hardware H.264 encode (VideoToolbox, low-latency mode, 20 Mbit/s) | 7.1 ms (7.5) |
-| USB to the goggles | 3.1 ms (3.6) |
-| goggles decode + show | 3.1 ms (3.5) |
-| **decoded on the Mac → shown on the goggles** | **16.5 ms (18)** |
-| **glass to glass** (loop test below) | **≤ 47 ms, likely ~40 ms** |
+Defaults (`--encoder x264 --size 1440x1080 --bitrate 15`), medians on the real goggles:
 
-For scale: analog goggles are ~15–25 ms, DJI O3/O4 ~25–40 ms. Good for watching (spectators, a race director, a second
-view of a pilot's feed), roughly digital-link latency for flying, not native analog.
+| Stage | x264 (default) | VideoToolbox (`--encoder vt --size full --bitrate 20`) |
+|---|---:|---:|
+| kp_live decoded frame → read on the Mac | 0.5 ms | 0.5 ms |
+| scale 720×480 → 1440×1080 | 1.1 ms (per plane, I420) | 2.6 ms (BGRA) |
+| H.264 encode | 1.2–1.6 ms | 7.1 ms |
+| USB to the goggles | 2.2–2.6 ms (depends on bit rate) | 3.1 ms |
+| goggles decode + show | 2.2 ms | 3.1 ms |
+| **decoded on the Mac → shown on the goggles** | **~7.5 ms** | **16.5 ms** |
+| **glass to glass** (loop test below) | not re-measured yet (≈ 31 ms expected) | **≤ 47 ms, likely ~40 ms** |
+
+For scale: analog goggles are ~15–25 ms, DJI O3/O4 ~25–40 ms.
 
 **Glass to glass, measured with the goggles themselves:** point the quad's camera into a goggles eyepiece and run the
 loop test. The Mac flips the goggles' screen black/white and times each flip until it comes back through the camera,
-the VTX, the dongle and kepyur: the whole chain once. Last run: 38 flips, 0 missed, black → white 47.3 ms on 18 of
-19 flips. Detection happens on frame arrivals (every 16.7 ms), so the light actually changed 31–47 ms after the flip.
+the VTX, the dongle and kepyur: the whole chain once. With the VideoToolbox path: 38 flips, 0 missed, black → white
+47.3 ms on 18 of 19 flips. Detection happens on frame arrivals (every 16.7 ms), so the light actually changed 31–47 ms
+after the flip.
 
-Where the time goes, and what's left:
-- **The Mac's hardware encoder costs ~7.5 ms a frame** at 720p and up, whatever the pixel format, codec (H.264 or
-  HEVC) or setting. That's a floor. Software x264 (`ultrafast`, `zerolatency`, sliced threads) measured ~5.5 ms.
-- **kepyur hands over a frame once it's fully demodulated**: at least one field (16.7 ms) before the Mac's part starts.
-  Handing over fields or slices would be the biggest win.
-- **Untested:** whether the goggles' video plane scales a smaller picture by itself (`--size native`). If it does,
-  scaling disappears and the encode drops to ~5 ms.
+## Tuning: encoder, size and bit rate
+
+Every setting below was run on the goggles; the tool prints the same per-stage numbers every 2 s, so try your own.
+
+| Settings | Mac → goggles | Picture | Notes |
+|---|---:|---|---|
+| `--encoder vt --size full --bitrate 20` | 16.5 ms | full height, black bars | the Mac's hardware encoder: ~7 ms a frame whatever the size, format or codec |
+| `--encoder x264 --size full --bitrate 18` | 9.2 ms | full height, black bars | x264 encodes the bars too, but they're nearly free |
+| `--encoder x264 --size full --bitrate 8` | 7.7 ms | full height, softer | lower bit rate = less USB time |
+| `--encoder x264 --size full --bitrate 4` | 6.8 ms | too soft in flight | |
+| `--encoder x264 --size native --bitrate 4` | 4.3 ms | **small, centred** (720×480 1:1) | the goggles don't scale this video plane |
+| `--encoder x264 --size 1440x1080 --bitrate 10` | 7.3 ms | full height | a bit soft in flight |
+| **`--encoder x264 --size 1440x1080 --bitrate 15`** | **~7.5 ms** | **full height, good** | **the default** |
+
+- **Size:** the goggles show the stream 1:1, centred, with no scaling. `1440x1080` is the 4:3 analog picture at full
+  height; `full` (1920×1080) is the same picture with black bars around it; anything smaller shows up smaller.
+  `--size WxH` takes any even size.
+- **Bit rate:** analog noise is expensive to encode. Too low and the picture smears in flight; each extra 5 Mbit/s
+  costs roughly 0.5 ms of USB time. If "encoder dropped" goes above 0, raise it.
+- **Encoder:** x264 (`ultrafast`, `zerolatency`, 8 sliced threads, one-frame VBV) is the fast path. `--encoder vt`
+  uses VideoToolbox's low-latency mode instead (no x264 needed at run time, ~9 ms slower).
+
+What's left: the USB hop (~2 ms, adb port forward; tinkerglass's own USB bulk interface might be quicker), and
+kepyur's one-field wait before a frame is handed over (16.7 ms, upstream).
 
 ## What you need
 
@@ -49,7 +70,7 @@ Where the time goes, and what's left:
   app installs both).
 - **A TP-Link Archer T3U Plus** (RTL8822B, USB id `2357:0138`), the receiver.
 - **A Mac** with Apple silicon, macOS 15+, Xcode command line tools, and:
-  `brew install cmake ninja pkg-config libusb mipsel-linux-gnu-binutils` and
+  `brew install cmake ninja pkg-config libusb mipsel-linux-gnu-binutils x264` and
   `brew install --cask android-platform-tools` (adb)
 - The **toolya CLI** (`toolya adb`, turns ADB on after each goggles power-up; built from its repository with Cargo), or
   enable ADB with [toolya.dev](https://toolya.dev) in Chrome before each session.
@@ -84,8 +105,8 @@ tinkerglass's launch request), forwards the port over ADB, then streams until Ct
 restores the goggles' home service. Every 2 s it prints the radio status and the per-stage timings above. The goggles'
 own frame reports give the "shown" time, with no camera needed.
 
-Options: `--size full|native|WxH` (default `full`, 1920×1080), `--bitrate MBPS` (default 20; raise it if "encoder
-dropped" shows up, analog noise is expensive), `--gui-opacity 0-255` (show DJI's own UI over the feed), `--seconds N`.
+Options: `--encoder x264|vt`, `--size 1440x1080|full|native|WxH`, `--bitrate MBPS` (see Tuning above),
+`--gui-opacity 0-255` (show DJI's own UI over the feed), `--seconds N`.
 
 **Loop test** (props off, tape over the goggles' proximity sensor or the screen turns off, the quad's camera a few cm
 from one eyepiece, square to it):
@@ -101,9 +122,9 @@ goggles. `swift test` runs the protocol, setup and relay tests against it.
 
 - **kp_live** (kepyur, patched for macOS) receives and decodes the analog video and writes raw frames to a pipe, each
   with its decode timestamp.
-- **AnalogLink** reads them on a dedicated thread, scales the 4:3 picture into 1920×1080 (vImage), and encodes with
-  VideoToolbox in low-latency mode: no B-frames, no frame delay, at most one frame in the encoder (newer frames are
-  skipped, never queued), keyframes when the bridge asks.
+- **AnalogLink** reads them on a dedicated thread, converts them to I420 and scales the 4:3 picture to 1440×1080
+  (vImage, per plane), and encodes with x264 (`ultrafast`, `zerolatency`, sliced threads): no B-frames, no lookahead,
+  each frame encoded the moment it's read, keyframes when the bridge asks. `--encoder vt` uses VideoToolbox instead.
 - **BridgeKit** speaks the eyepiece bridge protocol (v4) to tinkerglass's `pcdisplay_bridge`: length-prefixed
   protobuf envelopes over TCP, Configure with no pane = full-screen video on the goggles' video plane, Frame reports
   back for every frame shown, Ping/Pong for the clock offset. It's a separate implementation written from the
@@ -118,6 +139,7 @@ This stands entirely on other people's open-source work:
 - **[toolya](https://github.com/grom-labs/toolya)**: ADB/root on the Goggles 3 (AGPL-3.0).
 - **[tinkerglass](https://github.com/tinkerglass-org/tinkerglass)** and **[eyepiece](https://github.com/tinkerglass-org/eyepiece-pc)**:
   the mod framework, the PC Display bridge and its protocol, and the documentation of the goggles' display (AGPL-3.0).
+- **[x264](https://www.videolan.org/developers/x264.html)**: the encoder (GPL-2.0-or-later), linked from Homebrew.
 - **[kepyur](https://github.com/gilankpam/kepyur)**, **[wifi-sdr](https://github.com/gilankpam/wifi-sdr)** and
   **[devourer](https://github.com/snokvist/devourer)**: the Realtek Wi-Fi chip as an analog FPV receiver (GPL-2.0).
 

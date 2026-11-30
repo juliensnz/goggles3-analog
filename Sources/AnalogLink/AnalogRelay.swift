@@ -15,14 +15,18 @@ public final class AnalogRelay {
     private let fps: Int
     private let maxInFlight: Int
     private var encoder: LiveH264Encoder?
+    /// x264 instead of VideoToolbox: synchronous, on the reader thread, with its own I420 placer
+    private let useX264: Bool
+    private var x264: (placer: I420Placer, encoder: X264Encoder)?
     private let lock = NSLock()
     private var needKey = true
     private var lastKeyAt: TimeInterval = 0
     private var errors = 0
 
     public init(client: BridgeClient, size: FramePlacer.Size = .fullPanel, bitRate: Int = 20_000_000, fps: Int = 60,
-                maxInFlight: Int = 1) {
+                maxInFlight: Int = 1, x264: Bool = false) {
         self.client = client
+        useX264 = x264
         placer = FramePlacer(size: size)
         self.bitRate = bitRate
         self.fps = fps
@@ -54,6 +58,7 @@ public final class AnalogRelay {
         let pts = Self.uptimeUs(fromKp: frame.time)
         do {
             let (w, h) = placer.outputSize(width: frame.width, height: frame.height)
+            if useX264 { return try pushX264(frame, w: w, h: h, pts: pts, read: read) }
             if encoder?.width != w || encoder?.height != h {
                 let e = try LiveH264Encoder(width: w, height: h, bitRate: bitRate, fps: fps)
                 e.onOutput = { [weak self] au, pts, took in self?.output(au, pts: pts, encodeSeconds: took) }
@@ -76,6 +81,25 @@ public final class AnalogRelay {
             encodeError(error)
             return false
         }
+    }
+
+    private func pushX264(_ frame: KpFrame, w: Int, h: Int, pts: UInt64, read: UInt64) throws -> Bool {
+        if x264?.encoder.width != w || x264?.encoder.height != h {
+            let scaled = placer.size != .native
+            x264 = (I420Placer(width: w, height: h, scaled: scaled), try X264Encoder(width: w, height: h, bitRate: bitRate, fps: fps))
+            log("x264 encoder \(w)x\(h) from \(frame.width)x\(frame.height), \(bitRate / 1_000_000) Mbit/s, ultrafast/zerolatency, sliced threads")
+            lock.withLock { needKey = true }
+        }
+        guard let x = x264 else { return false }
+        try x.placer.place(rgb0: frame.rgb0, width: frame.width, height: frame.height)
+        stats.placed(FrameTiming(decoded: pts, read: read, placed: Self.uptimeUs()))
+        let key = lock.withLock { () -> Bool in
+            defer { needKey = false }
+            return needKey
+        }
+        guard let au = try x.encoder.encode(x.placer, ptsUs: pts, forceKey: key) else { stats.frameDropped(); return true }
+        output(au, pts: pts, encodeSeconds: 0)
+        return true
     }
 
     private func output(_ au: AccessUnit, pts: UInt64, encodeSeconds: Double) {

@@ -13,6 +13,7 @@ public enum VideoError: Error, Equatable {
 public struct AccessUnit: Sendable {
     public var bytes: [UInt8]
     public var key: Bool
+    public init(bytes: [UInt8], key: Bool) { self.bytes = bytes; self.key = key }
 }
 
 /// VideoToolbox H.264 for the pane, set the way the bridge wants it: real time, no B-frames, BT.709 limited range.

@@ -5,9 +5,9 @@ import BridgeKit
 /// `goggles3-analog analog`: the analog feed (T3U Plus through kp_live) full screen in the goggles, with per-stage timings.
 enum AnalogCommand {
     static let usage = """
-      analog [--channel R8|5917] [--kp PATH | --stdin] [--size full|native|WxH] [--bitrate MBPS] [--fps 60]
+      analog [--channel R8|5917] [--kp PATH | --stdin] [--size 1440x1080|full|native|WxH] [--bitrate 15] [--fps 60]
              [--gui-opacity 0-255] [--seconds N] [--host 127.0.0.1 --port 42420 | --goggles [doctor options]]
-             [--loop-test [--flips 40]]
+             [--loop-test [--flips 40]] [--encoder x264|vt]
             The analog feed in the goggles: kp_live frames → low-latency H.264 → the bridge, full screen (no pane).
             --goggles runs doctor, starts the bridge and forwards the port, as fly does; without it, connects to a
             bridge already listening (fake-bridge, or a forwarded port). Prints timings every 2 s.
@@ -29,8 +29,8 @@ enum AnalogCommand {
 
         let mhz = option("--channel").map { Raceband.parse($0) ?? 0 } ?? 5917
         guard mhz > 0 else { fail("analog: unknown channel \(option("--channel") ?? "")") }
-        guard let size = FramePlacer.Size.parse(option("--size") ?? "full") else { fail("analog: --size full|native|WxH") }
-        let bitRate = Int((Double(option("--bitrate") ?? "") ?? 20) * 1_000_000)
+        guard let size = FramePlacer.Size.parse(option("--size") ?? "1440x1080") else { fail("analog: --size full|native|WxH") }
+        let bitRate = Int((Double(option("--bitrate") ?? "") ?? 15) * 1_000_000)
         let fps = Int(option("--fps") ?? "") ?? 60
         let gui = option("--gui-opacity").flatMap { UInt32($0) }.map { min($0, 255) }
         let seconds = Double(option("--seconds") ?? "")
@@ -54,7 +54,7 @@ enum AnalogCommand {
 
         let source = KpSource()
         let client = BridgeClient(host: host, port: port)
-        let relay = AnalogRelay(client: client, size: size, bitRate: bitRate, fps: fps)
+        let relay = AnalogRelay(client: client, size: size, bitRate: bitRate, fps: fps, x264: option("--encoder") != "vt")
         var lastStatus: KpStatus?
         let statusLock = NSLock()
 
@@ -71,7 +71,7 @@ enum AnalogCommand {
         source.onLog = { line in
             print("kp_live: \(line)")
             if line.contains("USB 2") {
-                print("  the dongle is on USB 2: 20 MS/s won't hold. Switch it with wsdr_usbmode (README.md)")
+                print("  the dongle is on USB 2: 20 MS/s won't hold. Switch it with wsdr_usbmode (kepyur/README.md)")
             }
         }
         source.onEnd = { why in DispatchQueue.main.async { finish("analog: \(why)", code: 1) } }
