@@ -75,7 +75,8 @@ Every setting below was run on the goggles; the tool prints the same per-stage n
 
 **Stream restarts:** kp_live's 20 MS/s USB stream sometimes misses the chip's deadline and restarts (a short dip in
 fps). It happens with no frames being processed at all, so it's the dongle on macOS, not this tool's load; keep the
-dongle and the goggles on different USB controllers (opposite sides of a MacBook Pro), no hub. The relay runs below
+dongle and the goggles on different USB controllers (opposite sides of a MacBook Pro), no hub. Moving them to
+opposite sides took one run from 8 restarts in 80 s to 1 in 55 s. The relay runs below
 kp_live's priority to stay out of its way.
 
 What's left is mostly outside software: the camera's field scan and the goggles' 100 Hz refresh. kepyur already hands
