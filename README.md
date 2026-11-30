@@ -10,9 +10,8 @@ analog quad ──5.8 GHz──► TP-Link Archer T3U Plus ──USB 3──► 
 ```
 
 Proof of concept, built in an evening and flown the same night. It works: 60 fps, no dropped frames, **~7.5 ms from
-the decoded analog frame on the Mac to the picture in the goggles**. Glass to glass was measured at ~40 ms with the
-first version (hardware encoder, 16.5 ms on the Mac's side); the current defaults should land around 30 ms (to be
-re-measured, see the loop test). The goggles stay tethered to a Mac by USB.
+the decoded analog frame on the Mac to the picture in the goggles**, and **~31–37 ms glass to glass** (measured with
+the goggles, see the loop test). The goggles stay tethered to a Mac by USB.
 
 From the author of [OverLap](https://overlapfpv.com), an FPV lap timer.
 
@@ -28,15 +27,18 @@ Defaults (`--encoder x264 --size 1440x1080 --bitrate 15`), medians on the real g
 | USB to the goggles | 2.2–2.6 ms (depends on bit rate) | 3.1 ms |
 | goggles decode + show | 2.2 ms | 3.1 ms |
 | **decoded on the Mac → shown on the goggles** | **~7.5 ms** | **16.5 ms** |
-| **glass to glass** (loop test below) | not re-measured yet (≈ 31 ms expected) | **≤ 47 ms, likely ~40 ms** |
+| **glass to glass** (loop test below) | **~31–37 ms** | **~41–47 ms** |
 
 For scale: analog goggles are ~15–25 ms, DJI O3/O4 ~25–40 ms.
 
 **Glass to glass, measured with the goggles themselves:** point the quad's camera into a goggles eyepiece and run the
 loop test. The Mac flips the goggles' screen black/white and times each flip until it comes back through the camera,
-the VTX, the dongle and kepyur: the whole chain once. With the VideoToolbox path: 38 flips, 0 missed, black → white
-47.3 ms on 18 of 19 flips. Detection happens on frame arrivals (every 16.7 ms), so the light actually changed 31–47 ms
-after the flip.
+the VTX, the dongle and kepyur: the whole chain once. Detection happens on kp_live's frame arrivals, every 16.7 ms,
+so each reading is rounded up to a frame step. Both runs read **47.9 ms** black → white (x264: 38 flips, 0 missed;
+VideoToolbox: 47.3 ms on 18 of 19 flips), so both fall between 31 and 47 ms. x264 is ~10.5 ms faster on the Mac's side
+and still lands in that step, which pins it down: the first version was ~41–47 ms, the x264 one **~31–37 ms** (a real,
+busier picture adds ~2 ms of encode and USB on top). White → black reads one step later (~64 ms) because the detector
+waits for the camera's exposure to settle on dark.
 
 ## Tuning: encoder, size and bit rate
 
