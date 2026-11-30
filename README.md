@@ -154,6 +154,7 @@ This stands entirely on other people's open-source work:
 - **[tinkerglass](https://github.com/tinkerglass-org/tinkerglass)** and **[eyepiece](https://github.com/tinkerglass-org/eyepiece-pc)**:
   the mod framework, the PC Display bridge and its protocol, and the documentation of the goggles' display (AGPL-3.0).
 - **[x264](https://www.videolan.org/developers/x264.html)**: the encoder (GPL-2.0-or-later), linked from Homebrew.
+- **[libusb](https://libusb.info)**: USB access on the Mac (LGPL-2.1), linked from Homebrew.
 - **[kepyur](https://github.com/gilankpam/kepyur)**, **[wifi-sdr](https://github.com/gilankpam/wifi-sdr)** and
   **[devourer](https://github.com/snokvist/devourer)**: the Realtek Wi-Fi chip as an analog FPV receiver (GPL-2.0).
 
