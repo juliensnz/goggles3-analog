@@ -123,7 +123,9 @@ This stands entirely on other people's open-source work:
 
 ## Licence
 
-The Swift code in this repository: MIT (`LICENSE`). `kepyur/kepyur-macos.patch` is a derivative of kepyur and is
+The Swift code in this repository: Copyright (C) 2026 Julien Sanchez, under the GNU Affero General Public License
+v3.0 (`LICENSE`): you can use, change and share it, but anything you distribute or run as a service that is built on
+it must be released under the AGPL too, with its source. `kepyur/kepyur-macos.patch` is a derivative of kepyur and is
 GPL-2.0-only (see `kepyur/README.md`). This repository contains no code from toolya, tinkerglass, eyepiece, kepyur or
 DJI: those projects are installed or built from their own sources and used as separate programs.
 
