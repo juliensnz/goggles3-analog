@@ -1,0 +1,5 @@
+.build/
+.swiftpm/
+kepyur/.work/
+fake-goggles/
+.DS_Store

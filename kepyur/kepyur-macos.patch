@@ -1,0 +1,165 @@
+diff --git a/native/radio/radio.cpp b/native/radio/radio.cpp
+index a04ed8c..c1f5124 100644
+--- a/native/radio/radio.cpp
++++ b/native/radio/radio.cpp
+@@ -1,3 +1,7 @@
++#ifdef __APPLE__
++#include <pthread.h>
++#include <sys/qos.h>
++#endif
+ #include "radio.h"
+ 
+ #include <algorithm>
+@@ -40,9 +44,14 @@ constexpr int64_t kFallbackWindowMs = 5000;
+ // Raise this thread's priority (the USB stream thread must never miss a chip deadline; the DSP thread
+ // must keep up). Best effort: logs what the OS allowed.
+ void boost_thread(const char *what) {
++#ifdef __APPLE__
++  const int rc = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++  KP_LOGI("radio: %s thread qos user-interactive: %s", what, rc == 0 ? "ok" : "refused");
++#else
+   const int tid = static_cast<int>(gettid());
+   const int rc = setpriority(PRIO_PROCESS, tid, -10);
+   KP_LOGI("radio: %s thread %d nice -10: %s", what, tid, rc == 0 ? "ok" : "refused");
++#endif
+ }
+ 
+ std::vector<double> scan_plan() {
+diff --git a/native/tools/kp_live.cpp b/native/tools/kp_live.cpp
+index 466431d..e089bfc 100644
+--- a/native/tools/kp_live.cpp
++++ b/native/tools/kp_live.cpp
+@@ -2,14 +2,20 @@
+ //   kp_live --scan [--frames]               scan, then watch the strongest pilot
+ //   kp_live --watch 5769 [--frames]         watch one frequency (MHz)
+ //   kp_live --test 1 60                     stream test: rate_sel (1 = 40 MS/s, 2 = 20 MS/s), seconds
++//   kp_live --watch 5769 --frames --framed  each frame prefixed with a 24-byte header (see FrameHeader)
++//   kp_live --watch 5769 --control            read commands on stdin, one per line: "watch MHZ" retunes live
+ //   ... --frames | ffplay -f rawvideo -pixel_format rgb0 -video_size 720x480 -framerate 60 -fflags nobuffer -i -
+ #include <atomic>
+ #include <chrono>
+ #include <csignal>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
+ #include <string>
++#include <condition_variable>
++#include <mutex>
+ #include <thread>
++#include <vector>
+ 
+ #include "log.h"
+ #include "radio.h"
+@@ -17,35 +23,99 @@
+ using namespace kp;
+ static std::atomic<bool> g_stop{false};
+ 
++// --framed: each frame on stdout is preceded by this header (little-endian), so a reader knows the frame size
++// (NTSC 720x480, PAL 720x576, which can change mid-stream), sees frames the writer skipped (seq gaps) and gets the
++// time the decoder finished the frame rather than the time it reached the pipe.
++#pragma pack(push, 1)
++struct FrameHeader {
++  char magic[4];     // "KPF1"
++  uint32_t width;
++  uint32_t height;
++  uint32_t seq;      // counts every decoded frame, written or not
++  uint64_t t_us;     // std::chrono::steady_clock in µs: CLOCK_UPTIME_RAW on macOS (libc++)
++};
++#pragma pack(pop)
++static_assert(sizeof(FrameHeader) == 24, "header is 24 bytes");
++
+ int main(int argc, char **argv) {
+   std::string mode = "scan";
+   double mhz = 5769, secs = 60;
+   int rate = 1;
+-  bool frames = false;
++  bool frames = false, framed = false, control = false;
++  int watch_rate = 1;
+   for (int i = 1; i < argc; i++) {
+     const std::string k = argv[i];
+     if (k == "--scan") mode = "scan";
+     else if (k == "--watch" && i + 1 < argc) { mode = "watch"; mhz = std::atof(argv[++i]); }
+     else if (k == "--test" && i + 2 < argc) { mode = "test"; rate = std::atoi(argv[++i]); secs = std::atof(argv[++i]); }
+     else if (k == "--frames") frames = true;
++    else if (k == "--framed") framed = true;
++    else if (k == "--control") control = true;
++    else if (k == "--rate" && i + 1 < argc) watch_rate = std::atoi(argv[++i]);
+     else if (k == "-v") set_log_debug(true);
+-    else { std::fprintf(stderr, "usage: kp_live [--scan | --watch MHZ | --test RATE_SEL SECONDS] [--frames] [-v]\n"); return 2; }
++    else { std::fprintf(stderr, "usage: kp_live [--scan | --watch MHZ | --test RATE_SEL SECONDS] [--frames [--framed]] [--rate N] [--control] [-v]\n"); return 2; }
+   }
+   std::signal(SIGINT, [](int) { g_stop = true; });
+   std::signal(SIGTERM, [](int) { g_stop = true; });
+   std::signal(SIGPIPE, [](int) { g_stop = true; });
+-  Radio radio([&](const Frame &f) {
+-    if (frames) {
+-      std::fwrite(f.data, 1, static_cast<size_t>(f.width) * f.height * 4, stdout);
++  // Frames go to stdout from their own thread, latest frame only: a slow reader (ffplay) must never block the
++  // decoder, or the USB stream misses the chip's deadlines and dies.
++  std::mutex fm;
++  std::condition_variable fcv;
++  std::vector<uint8_t> pending;
++  bool has_pending = false;
++  uint32_t seq = 0;
++  std::thread writer;
++  if (frames) writer = std::thread([&] {
++    std::vector<uint8_t> out;
++    for (;;) {
++      {
++        std::unique_lock<std::mutex> l(fm);
++        fcv.wait(l, [&] { return has_pending || g_stop.load(); });
++        if (g_stop) return;
++        out.swap(pending);
++        has_pending = false;
++      }
++      if (std::fwrite(out.data(), 1, out.size(), stdout) != out.size()) { g_stop = true; return; }
+       std::fflush(stdout);
+     }
+   });
++  Radio radio([&](const Frame &f) {
++    if (!frames) return;
++    const size_t n = static_cast<size_t>(f.width) * f.height * 4;
++    const uint64_t t_us = static_cast<uint64_t>(
++        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
++    {
++      std::lock_guard<std::mutex> l(fm);
++      pending.clear();
++      if (framed) {
++        FrameHeader h{{'K', 'P', 'F', '1'}, static_cast<uint32_t>(f.width), static_cast<uint32_t>(f.height), seq, t_us};
++        const auto *hp = reinterpret_cast<const uint8_t *>(&h);
++        pending.insert(pending.end(), hp, hp + sizeof h);
++      }
++      pending.insert(pending.end(), f.data, f.data + n);
++      has_pending = true;
++      seq++;
++    }
++    fcv.notify_one();
++  });
+   try {
+     radio.open(-1);
+   } catch (const std::exception &e) {
+     std::fprintf(stderr, "open failed: %s\n", e.what());
+     return 1;
+   }
++  if (watch_rate != 1) radio.set_watch_rate(watch_rate);
++  // --control: a recorder sweeping the raceband retunes without reopening the chip (firmware load, USB re-enumeration)
++  if (control) std::thread([&radio] {
++    char line[128];
++    while (!g_stop && std::fgets(line, sizeof line, stdin)) {
++      double hz = 0;
++      if (std::sscanf(line, "watch %lf", &hz) == 1 && hz > 1000 && hz < 7000) radio.watch(hz * 1e6);
++      else if (std::strncmp(line, "quit", 4) == 0) g_stop = true;
++    }
++    g_stop = true;  // stdin closed: the recorder is gone
++  }).detach();
+   if (mode == "scan") radio.scan();
+   else if (mode == "watch") radio.watch(mhz * 1e6);
+   else radio.stream_test(rate, secs);
+@@ -58,5 +128,7 @@ int main(int argc, char **argv) {
+     if (mode == "test" && std::chrono::steady_clock::now() - t0 > std::chrono::duration<double>(secs + 30)) break;
+   }
+   radio.close();
++  fcv.notify_all();
++  if (writer.joinable()) writer.join();
+   return 0;
+ }
