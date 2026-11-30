@@ -64,7 +64,9 @@ public final class KpSource {
             }
         }
         thread.name = "analog.kp-frames"
-        thread.qualityOfService = .userInteractive
+        // Below kp_live's own threads (user-interactive): its USB stream must never miss the chip's deadline, and
+        // scaling + x264 on every core otherwise starve it (restarts).
+        thread.qualityOfService = .userInitiated
         thread.start()
     }
 

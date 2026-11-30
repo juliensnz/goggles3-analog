@@ -68,10 +68,15 @@ Every setting below was run on the goggles; the tool prints the same per-stage n
 - **Bit rate:** analog noise is expensive to encode. Too low and the picture smears in flight; each extra 5 Mbit/s
   costs roughly 0.5 ms of USB time. If "encoder dropped" goes above 0, raise it.
 - **Encoder:** x264 (`ultrafast`, `zerolatency`, 8 sliced threads, one-frame VBV) is the fast path. `--encoder vt`
-  uses VideoToolbox's low-latency mode instead (~6 ms slower). `--threads N` (8 measured best; 4 adds 0.5 ms).
+  uses VideoToolbox's low-latency mode instead (~6 ms slower). `--threads N` (default 6, leaving cores for kp_live; 4 adds ~0.5 ms).
 - **Scaler:** bilinear on all cores (0.6 ms with the conversion); `--scaler lanczos` uses vImage (1.3 ms, sharper).
 - **Transport:** direct USB bulk to tinkerglass's video interface by default with `--goggles` (1.3 ms at 15 Mbit/s);
   `--transport tcp` goes through adb's port forward (2.5 ms).
+
+**Stream restarts:** kp_live's 20 MS/s USB stream sometimes misses the chip's deadline and restarts (a short dip in
+fps). It happens with no frames being processed at all, so it's the dongle on macOS, not this tool's load; keep the
+dongle and the goggles on different USB controllers (opposite sides of a MacBook Pro), no hub. The relay runs below
+kp_live's priority to stay out of its way.
 
 What's left is mostly outside software: the camera's field scan and the goggles' 100 Hz refresh. kepyur already hands
 over every field at 60 Hz with little buffering (0.4 ms USB banks; a field is emitted ~0.3 ms after its last line), so

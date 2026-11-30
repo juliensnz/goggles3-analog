@@ -6,7 +6,7 @@ import Foundation
 enum BilinearPlane {
     /// Scales `src` (`w`×`h`, stride `w`) into the `dw`×`dh` rectangle at `dst` (stride `dstStride`).
     static func scale(_ src: UnsafePointer<UInt8>, _ w: Int, _ h: Int,
-                      into dst: UnsafeMutablePointer<UInt8>, dstStride: Int, _ dw: Int, _ dh: Int, bands: Int = 8) {
+                      into dst: UnsafeMutablePointer<UInt8>, dstStride: Int, _ dw: Int, _ dh: Int, bands: Int = 4) {
         // Horizontal taps, shared by every row: source index and the weight of the right-hand pixel (0…256).
         var xs = [Int32](repeating: 0, count: dw), xw = [UInt16](repeating: 0, count: dw)
         let sx = Double(w) / Double(dw)
