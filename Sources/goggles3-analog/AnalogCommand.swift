@@ -7,7 +7,7 @@ enum AnalogCommand {
     static let usage = """
       analog [--channel R8|5917] [--kp PATH | --stdin] [--size 1440x1080|full|native|WxH] [--bitrate 15] [--fps 60]
              [--gui-opacity 0-255] [--seconds N] [--host 127.0.0.1 --port 42420 | --goggles [doctor options]]
-             [--loop-test [--flips 40]] [--encoder x264|vt]
+             [--loop-test [--flips 40] [--no-dither]] [--encoder x264|vt] [--scaler bilinear|lanczos] [--threads 8] [--transport usb|tcp]
             The analog feed in the goggles: kp_live frames → low-latency H.264 → the bridge, full screen (no pane).
             --goggles runs doctor, starts the bridge and forwards the port, as fly does; without it, connects to a
             bridge already listening (fake-bridge, or a forwarded port). Prints timings every 2 s.
@@ -53,8 +53,21 @@ enum AnalogCommand {
         }
 
         let source = KpSource()
-        let client = BridgeClient(host: host, port: port)
-        let relay = AnalogRelay(client: client, size: size, bitRate: bitRate, fps: fps, x264: option("--encoder") != "vt")
+        // --transport usb: tinkerglass's USB bulk video interface instead of adb's forwarded TCP port
+        let client: BridgeClient
+        // USB by default with --goggles; TCP for a fake bridge (--host/--port) or with --transport tcp
+        let useUSB = option("--transport") == "usb" || (option("--transport") == nil && args.contains("--goggles"))
+        if useUSB {
+            do { client = BridgeClient(usb: try USBBulkPipe(serial: option("--serial"))) } catch {
+                launcher?.stop()
+                fail("analog: \(error)")
+            }
+            print("transport: USB bulk (tinkerglass video interface)")
+        } else {
+            client = BridgeClient(host: host, port: port)
+        }
+        let relay = AnalogRelay(client: client, size: size, bitRate: bitRate, fps: fps, x264: option("--encoder") != "vt",
+                                bilinear: option("--scaler") != "lanczos", threads: Int(option("--threads") ?? "") ?? 8)
         var lastStatus: KpStatus?
         let statusLock = NSLock()
 
@@ -84,7 +97,7 @@ enum AnalogCommand {
                 print("full-screen video configured\(gui.map { ", goggles UI at \($0)/255" } ?? "")")
                 let noise = args.contains("--noise")
                 if args.contains("--loop-test") {
-                    let test = LoopTest(flips: Int(option("--flips") ?? "") ?? 40) { white in
+                    let test = LoopTest(flips: Int(option("--flips") ?? "") ?? 40, dither: !args.contains("--no-dither")) { white in
                         let frame = white ? LoopFrames.white : LoopFrames.black
                         let t = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9
                         return relay.push(KpFrame(width: 720, height: 480, seq: 0, time: t, rgb0: frame))

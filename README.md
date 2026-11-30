@@ -9,42 +9,43 @@ analog quad ──5.8 GHz──► TP-Link Archer T3U Plus ──USB 3──► 
                            an analog receiver)               60 fps)          bridge, full screen)
 ```
 
-Proof of concept, built in an evening and flown the same night. It works: 60 fps, no dropped frames, **~7.5 ms from
-the decoded analog frame on the Mac to the picture in the goggles**, and roughly **30 ms glass to glass** on average
-(the first version, ~10 ms slower on the Mac's side, measured ~40 ms; see the loop test for what it can and can't
-show). The goggles stay tethered to a Mac by USB.
+Proof of concept, built in an evening and flown the same night. It works: 60 fps, no dropped frames, **~6 ms from
+the decoded analog frame on the Mac to the picture in the goggles**, ~10 ms less than the first version, which the
+glass-to-glass loop test confirms (median 54 → 47 ms; see below for what those absolute numbers include). The goggles
+stay tethered to a Mac by USB.
 
 From the author of [OverLap](https://overlapfpv.com), an FPV lap timer.
 
 ## Results (Goggles 3 on fw 01.00.1600, MacBook Pro M-series, quad on R8)
 
-Defaults (`--encoder x264 --size 1440x1080 --bitrate 15`), medians on the real goggles:
+Defaults (`--encoder x264 --size 1440x1080 --bitrate 15`, direct USB), medians on the real goggles:
 
-| Stage | x264 (default) | VideoToolbox (`--encoder vt --size full --bitrate 20`) |
+| Stage | Now (defaults) | First version (`--encoder vt --size full --bitrate 20 --transport tcp`) |
 |---|---:|---:|
 | kp_live decoded frame → read on the Mac | 0.5 ms | 0.5 ms |
-| scale 720×480 → 1440×1080 | 1.1 ms (per plane, I420) | 2.6 ms (BGRA) |
-| H.264 encode | 1.2–1.6 ms | 7.1 ms |
-| USB to the goggles | 2.2–2.6 ms (depends on bit rate) | 3.1 ms |
-| goggles decode + show | 2.2 ms | 3.1 ms |
-| **decoded on the Mac → shown on the goggles** | **~7.5 ms** | **16.5 ms** |
-| **glass to glass**, average in flight | **~30 ms** (estimated: ~40 minus the 10 ms saved) | **~40 ms** |
-| loop test reading (black → white) | 47.9 ms | 47.3 ms |
+| convert + scale 720×480 → 1440×1080 | 0.6 ms (I420, bilinear, all cores) | 2.6 ms (BGRA, Lanczos) |
+| H.264 encode | 1.3–1.4 ms (x264) | 7.1 ms (VideoToolbox) |
+| to the goggles | 1.3 ms (USB bulk) | 3.1 ms (adb port forward) |
+| goggles decode + show | 2.3 ms | 3.1 ms |
+| **decoded on the Mac → shown on the goggles** | **~6 ms** | **16.5 ms** |
+| loop test, black → white, dithered (median / trimmed mean) | **46.6 / ~50 ms** | 54.1 / ~60 ms |
 
-For scale: analog goggles are ~15–25 ms, DJI O3/O4 ~25–40 ms.
+For scale: analog goggles are ~15–25 ms, DJI O3/O4 ~25–40 ms (manufacturer and reviewer figures, measured differently).
 
 **Glass to glass, measured with the goggles themselves:** point the quad's camera into a goggles eyepiece and run the
 loop test. The Mac flips the goggles' screen black/white and times each flip until it comes back through the camera,
 the VTX, the dongle and kepyur: the whole chain once.
 
-**Read it with care:** the camera captures a field every 16.7 ms, on the same clock kp_live hands over frames, and the
-test sends each flip right as a frame arrives. The flip therefore always hits the camera at the same point of its
-cycle, and the reading moves in whole 16.7 ms steps. Both encoders read the same step (47.9 and 47.3 ms black →
-white, 38 flips, 0 missed): the 10 ms that x264 saves on the Mac (measured from the goggles' own frame reports) stays
-inside one step. It says both are between ~31 and ~47 ms; it can't tell them apart. In flight nothing is in sync, the
-wait for the camera's next field averages half a field either way, and the 10 ms comes off the average. A version of the
-test that delays each flip by a random fraction of a field would measure that average directly (not built yet).
-White → black reads one step later (~64 ms) because the detector waits for the camera's exposure to settle on dark.
+- **Dithering (on by default):** the camera's fields and kp_live's frames share one clock, so flips sent on a frame
+  arrival would always meet the camera at the same point of its cycle and readings would move in whole 16.7 ms
+  steps (an undithered run read 47.3 vs 47.9 ms for the two versions: no difference). Each flip now waits a random
+  0–16.7 ms first, so the average over many flips is the average a pilot gets. `--no-dither` for the old behaviour.
+- **What the absolute number includes:** a flip counts as seen once the camera shows the screen 60 % of the way to
+  the new brightness; a flip that lands mid-exposure is only partly visible in that field and is counted in the next.
+  The camera's auto-exposure also stretches a few readings to 150–250 ms (hence the trimmed mean). So the loop test
+  overstates what the eye perceives by up to a field; compare runs with each other, not with other people's figures.
+- Last runs (29 black → white flips each): first version median 54.1 ms, mean 63.1 ± 4.5; now median 46.6, mean
+  52.0 ± 2.8. The ~8–11 ms gap matches the ~10 ms the Mac's side lost, measured independently.
 
 ## Tuning: encoder, size and bit rate
 
@@ -58,7 +59,8 @@ Every setting below was run on the goggles; the tool prints the same per-stage n
 | `--encoder x264 --size full --bitrate 4` | 6.8 ms | too soft in flight | |
 | `--encoder x264 --size native --bitrate 4` | 4.3 ms | **small, centred** (720×480 1:1) | the goggles don't scale this video plane |
 | `--encoder x264 --size 1440x1080 --bitrate 10` | 7.3 ms | full height | a bit soft in flight |
-| **`--encoder x264 --size 1440x1080 --bitrate 15`** | **~7.5 ms** | **full height, good** | **the default** |
+| `--encoder x264 --size 1440x1080 --bitrate 15 --transport tcp` | 7.3 ms | full height, good | before direct USB |
+| **`--encoder x264 --size 1440x1080 --bitrate 15`** (USB) | **~6 ms** | **full height, good** | **the default** |
 
 - **Size:** the goggles show the stream 1:1, centred, with no scaling. `1440x1080` is the 4:3 analog picture at full
   height; `full` (1920×1080) is the same picture with black bars around it; anything smaller shows up smaller.
@@ -66,10 +68,14 @@ Every setting below was run on the goggles; the tool prints the same per-stage n
 - **Bit rate:** analog noise is expensive to encode. Too low and the picture smears in flight; each extra 5 Mbit/s
   costs roughly 0.5 ms of USB time. If "encoder dropped" goes above 0, raise it.
 - **Encoder:** x264 (`ultrafast`, `zerolatency`, 8 sliced threads, one-frame VBV) is the fast path. `--encoder vt`
-  uses VideoToolbox's low-latency mode instead (no x264 needed at run time, ~9 ms slower).
+  uses VideoToolbox's low-latency mode instead (~6 ms slower). `--threads N` (8 measured best; 4 adds 0.5 ms).
+- **Scaler:** bilinear on all cores (0.6 ms with the conversion); `--scaler lanczos` uses vImage (1.3 ms, sharper).
+- **Transport:** direct USB bulk to tinkerglass's video interface by default with `--goggles` (1.3 ms at 15 Mbit/s);
+  `--transport tcp` goes through adb's port forward (2.5 ms).
 
-What's left: the USB hop (~2 ms, adb port forward; tinkerglass's own USB bulk interface might be quicker), and
-kepyur's one-field wait before a frame is handed over (16.7 ms, upstream).
+What's left is mostly outside software: the camera's field scan and the goggles' 100 Hz refresh. kepyur already hands
+over every field at 60 Hz with little buffering (0.4 ms USB banks; a field is emitted ~0.3 ms after its last line), so
+the next real step would be sending each field in bands as it's demodulated, a research project.
 
 ## What you need
 
@@ -134,7 +140,7 @@ goggles. `swift test` runs the protocol, setup and relay tests against it.
   (vImage, per plane), and encodes with x264 (`ultrafast`, `zerolatency`, sliced threads): no B-frames, no lookahead,
   each frame encoded the moment it's read, keyframes when the bridge asks. `--encoder vt` uses VideoToolbox instead.
 - **BridgeKit** speaks the eyepiece bridge protocol (v4) to tinkerglass's `pcdisplay_bridge`: length-prefixed
-  protobuf envelopes over TCP, Configure with no pane = full-screen video on the goggles' video plane, Frame reports
+  protobuf envelopes over USB bulk (libusb, tinkerglass's `ff/54/03` video interface) or TCP, Configure with no pane = full-screen video on the goggles' video plane, Frame reports
   back for every frame shown, Ping/Pong for the clock offset. It's a separate implementation written from the
   protocol's documentation, and it also handles the goggles setup over ADB.
 

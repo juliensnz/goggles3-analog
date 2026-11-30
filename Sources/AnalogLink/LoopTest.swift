@@ -4,12 +4,24 @@ import Foundation
 /// the live feed the Mac sends the goggles a full-screen black/white flash. Each flip goes Mac → goggles panel →
 /// camera → VTX → T3U → kepyur → Mac, the whole real chain once, so the time from handing the flip to the pipeline
 /// until a kp_live frame shows it is the latency a pilot gets. Paced by the incoming frames, like the live relay.
+///
+/// Dithering: the drone camera's fields and kp_live's frames run on one clock, so a flip sent right on a frame arrival
+/// always meets the camera at the same point of its cycle and the readings move in whole 16.7 ms steps (a 10 ms gain
+/// can stay invisible). With `dither`, each flip goes out after a random 0–16.7 ms, so flips land at every phase, as
+/// real scene changes do, and the *mean* of many flips is the average latency a pilot gets, to a fraction of a field.
 public final class LoopTest {
     public struct Sample: Sendable { public var ms: Double; public var rising: Bool }
 
     /// Hands a full-screen frame (white or black) to the pipeline; false when it was skipped (encoder busy).
     private let send: (Bool) -> Bool
     private let now: () -> UInt64
+    private let dither: Bool
+    private let schedule: (Double, @escaping () -> Void) -> Void
+    /// The send closure is called from the reader thread and from the dither timer: one at a time.
+    private let lock = NSLock()
+    /// The colour actually going to the goggles (lags `white` while a dithered flip waits for its moment)
+    private var committedWhite = false
+    private var flipDue = false
     public let period: Double
     public let flips: Int
     public var log: (String) -> Void = { print($0) }
@@ -30,11 +42,16 @@ public final class LoopTest {
     private var lastNote: UInt64 = 0
     private var finished = false
 
-    public init(period: Double = 0.7, flips: Int = 40, now: @escaping () -> UInt64 = AnalogRelay.uptimeUs,
+    public init(period: Double = 0.7, flips: Int = 40, dither: Bool = true, now: @escaping () -> UInt64 = AnalogRelay.uptimeUs,
+                schedule: @escaping (Double, @escaping () -> Void) -> Void = { delay, work in
+                    DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + delay, execute: work)
+                },
                 send: @escaping (Bool) -> Bool) {
         self.period = period
         self.flips = flips
+        self.dither = dither
         self.now = now
+        self.schedule = schedule
         self.send = send
     }
 
@@ -64,7 +81,8 @@ public final class LoopTest {
         let lo = levels.map(\.luma).min() ?? 0, hi = levels.map(\.luma).max() ?? 0
         let contrast = hi - lo
 
-        if waiting, let sentAt = flipSentAt, contrast > 25 {
+        let sentAt = lock.withLock { flipSentAt }
+        if waiting, let sentAt, contrast > 25 {
             let target = white ? hi : lo
             let threshold = lumaAtFlip + 0.6 * (target - lumaAtFlip)
             if abs(target - lumaAtFlip) > 20, white ? y > threshold : y < threshold {
@@ -82,14 +100,34 @@ public final class LoopTest {
             white.toggle()
             lumaAtFlip = y
             phaseStart = t
-            flipSentAt = nil
             waiting = flipsDone > 2          // the first flips let the camera's exposure and the levels settle
+            let target = white
+            lock.withLock { flipSentAt = nil; flipDue = !dither }
+            if dither {
+                schedule(Double.random(in: 0..<(1.0 / 60))) { [weak self] in
+                    guard let self else { return }
+                    self.lock.withLock {
+                        guard self.white == target else { return }
+                        self.flipDue = true
+                        self.sendLocked()
+                    }
+                }
+            }
         }
         if contrast <= 25, t &- lastNote > 3_000_000, flipsDone > 2 {
             lastNote = t
             log(String(format: "no flash seen (brightness %.0f–%.0f): is the drone camera looking into the eyepiece?", lo, hi))
         }
-        if send(white), flipSentAt == nil { flipSentAt = now() }
+        lock.withLock { sendLocked() }
+    }
+
+    /// Sends the next pattern frame: the new colour once its flip is due, else the one already showing. Under `lock`.
+    private func sendLocked() {
+        let colour = flipDue ? white : committedWhite
+        if send(colour), flipDue, flipSentAt == nil {
+            flipSentAt = now()
+            committedWhite = colour
+        }
     }
 
     private func finish() {
@@ -107,6 +145,23 @@ public final class LoopTest {
                        all.count, misses, pct(all, 0.5), pct(all, 0.1), pct(all, 0.9), all.first!, all.last!)
         if !up.isEmpty, !down.isEmpty {
             s += String(format: " | to white %.1f, to black %.1f", pct(up, 0.5), pct(down, 0.5))
+        }
+        // With dithered flips the mean is the average latency; black → white is the clean edge (white → black waits for
+        // the camera's exposure to settle on dark). Standard error tells whether two runs really differ.
+        func meanSE(_ v: [Double]) -> (Double, Double) {
+            let m = v.reduce(0, +) / Double(v.count)
+            let sd = v.count > 1 ? (v.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(v.count - 1)).squareRoot() : 0
+            return (m, sd / Double(v.count).squareRoot())
+        }
+        if !up.isEmpty {
+            let (m, se) = meanSE(up)
+            // The camera's auto-exposure sometimes turns one flip into a 150–250 ms reading: drop the slowest and
+            // fastest 10 % for the headline.
+            let cut = up.count / 10
+            let trimmed = up.count > 4 ? Array(up[cut..<(up.count - cut)]) : up
+            let (tm, tse) = meanSE(trimmed)
+            s += String(format: "\nloop test: black → white TRIMMED MEAN %.1f ± %.1f ms (n=%d; plain mean %.1f ± %.1f) ← the average glass to glass",
+                        tm, tse, trimmed.count, m, se)
         }
         return s
     }

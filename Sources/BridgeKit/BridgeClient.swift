@@ -40,6 +40,11 @@ public final class BridgeClient {
         self.init(link: RecordLink(host: host, port: port))
     }
 
+    /// Over the goggles' USB bulk video interface instead of TCP.
+    public convenience init(usb: USBBulkPipe) {
+        self.init(link: RecordLink(usb: usb))
+    }
+
     public static func monotonicUs() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000 }
 
     /// Connects and returns the bridge's Info (2 s, as eyepiece-pc waits).
@@ -50,6 +55,9 @@ public final class BridgeClient {
             queue.async {
                 self.infoWaiter = c
                 self.link.start()
+                // Over USB bulk there's no connection event: the bridge notices a client when the first bytes
+                // arrive, then sends Info. A Ping is a valid first record on either transport.
+                self.link.send(.ping(pcUs: Self.monotonicUs()))
                 self.queue.asyncAfter(deadline: .now() + timeout) {
                     self.infoWaiter.take()?.resume(throwing: BridgeClientError.timeout("Info"))
                 }

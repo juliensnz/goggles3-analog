@@ -18,15 +18,19 @@ public final class AnalogRelay {
     /// x264 instead of VideoToolbox: synchronous, on the reader thread, with its own I420 placer
     private let useX264: Bool
     private var x264: (placer: I420Placer, encoder: X264Encoder)?
+    private let bilinear: Bool
+    private let threads: Int
     private let lock = NSLock()
     private var needKey = true
     private var lastKeyAt: TimeInterval = 0
     private var errors = 0
 
     public init(client: BridgeClient, size: FramePlacer.Size = .fullPanel, bitRate: Int = 20_000_000, fps: Int = 60,
-                maxInFlight: Int = 1, x264: Bool = false) {
+                maxInFlight: Int = 1, x264: Bool = false, bilinear: Bool = true, threads: Int = 8) {
         self.client = client
         useX264 = x264
+        self.bilinear = bilinear
+        self.threads = threads
         placer = FramePlacer(size: size)
         self.bitRate = bitRate
         self.fps = fps
@@ -86,8 +90,10 @@ public final class AnalogRelay {
     private func pushX264(_ frame: KpFrame, w: Int, h: Int, pts: UInt64, read: UInt64) throws -> Bool {
         if x264?.encoder.width != w || x264?.encoder.height != h {
             let scaled = placer.size != .native
-            x264 = (I420Placer(width: w, height: h, scaled: scaled), try X264Encoder(width: w, height: h, bitRate: bitRate, fps: fps))
-            log("x264 encoder \(w)x\(h) from \(frame.width)x\(frame.height), \(bitRate / 1_000_000) Mbit/s, ultrafast/zerolatency, sliced threads")
+            let placer = I420Placer(width: w, height: h, scaled: scaled)
+            placer.bilinear = bilinear
+            x264 = (placer, try X264Encoder(width: w, height: h, bitRate: bitRate, fps: fps, threads: threads))
+            log("x264 encoder \(w)x\(h) from \(frame.width)x\(frame.height), \(bitRate / 1_000_000) Mbit/s, ultrafast/zerolatency, \(threads) sliced threads, \(bilinear ? "bilinear" : "Lanczos") scaling")
             lock.withLock { needKey = true }
         }
         guard let x = x264 else { return false }

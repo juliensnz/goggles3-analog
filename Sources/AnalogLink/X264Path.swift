@@ -8,6 +8,8 @@ import BridgeKit
 /// BGRA. The bars are painted once (black: Y 16, Cb/Cr 128); only the picture is rewritten each frame.
 public final class I420Placer {
     public let width: Int, height: Int
+    /// Bilinear on all cores (default) instead of vImage's Lanczos
+    public var bilinear = true
     public private(set) var y: [UInt8], cb: [UInt8], cr: [UInt8]
     private let rect: (x: Int, y: Int, width: Int, height: Int)
     private var srcY = [UInt8](), srcCb = [UInt8](), srcCr = [UInt8](), temp = [UInt8]()
@@ -66,6 +68,14 @@ public final class I420Placer {
 
     private func scale(_ src: [UInt8], _ w: Int, _ h: Int, into dst: inout [UInt8], stride: Int, x: Int, y: Int,
                        _ dw: Int, _ dh: Int) throws {
+        if bilinear {
+            src.withUnsafeBufferPointer { sb in
+                dst.withUnsafeMutableBufferPointer { db in
+                    BilinearPlane.scale(sb.baseAddress!, w, h, into: db.baseAddress! + y * stride + x, dstStride: stride, dw, dh)
+                }
+            }
+            return
+        }
         var src = src
         try src.withUnsafeMutableBytes { sb in
             try dst.withUnsafeMutableBytes { db in

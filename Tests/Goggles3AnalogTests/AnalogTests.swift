@@ -112,7 +112,7 @@ import Testing
     @Test func measuresTheLoopDelay() {
         var clock: UInt64 = 1_000_000
         var sent = [Bool]()
-        let test = LoopTest(period: 0.5, flips: 12, now: { clock }) { white in sent.append(white); return true }
+        let test = LoopTest(period: 0.5, flips: 12, dither: false, now: { clock }) { white in sent.append(white); return true }
         test.log = { _ in }
         var done = false
         test.onDone = { _ in done = true }
@@ -138,5 +138,43 @@ import Testing
         var d = Data(count: 64 * 48 * 4)
         for i in Swift.stride(from: 0, to: d.count, by: 4) { d[i] = 255; d[i + 1] = 255; d[i + 2] = 255 }
         #expect(LoopTest.luma(KpFrame(width: 64, height: 48, seq: 0, time: 0, rgb0: d)) > 250)
+    }
+}
+
+/// The dithered loop test against a simulated chain with sub-frame timing: the goggles show a colour 10 ms after it's
+/// sent, the camera samples the screen at the start of each 16.67 ms field, and kp_live delivers that field 20 ms later.
+/// The real average latency is then 10 + 8.33 (mean wait for the next field) + 20 = 38.3 ms; the mean of dithered flips
+/// must find it, where undithered flips would all read one frame step.
+@Suite struct DitheredLoopTests {
+    @Test func meanFindsTheSubFrameLatency() {
+        var clock: UInt64 = 0
+        var shownChanges = [(at: UInt64, white: Bool)]()      // when the goggles start showing each colour
+        var scheduled = [(at: UInt64, work: () -> Void)]()
+        let test = LoopTest(period: 0.4, flips: 60, dither: true, now: { clock },
+                            schedule: { delay, work in scheduled.append((clock + UInt64(delay * 1e6), work)) }) { white in
+            if shownChanges.last?.white != white { shownChanges.append((clock + 10_000, white)) }
+            return true
+        }
+        test.log = { _ in }
+        var done = false
+        test.onDone = { _ in done = true }
+        let field = 16_667.0
+        var nextField = 0.0
+        while !done, clock < 60_000_000 {
+            clock += 100
+            for (i, s) in scheduled.enumerated().reversed() where s.at <= clock { scheduled.remove(at: i); s.work() }
+            if Double(clock) >= nextField + 20_000 {           // deliver the field sampled at `nextField`
+                let sampledAt = UInt64(nextField)
+                let white = shownChanges.last { $0.at <= sampledAt }?.white ?? false
+                let level: UInt8 = white ? 200 : 30
+                test.handle(KpFrame(width: 64, height: 48, seq: 0, time: 0, rgb0: Data(repeating: level, count: 64 * 48 * 4)))
+                nextField += field
+            }
+        }
+        #expect(done)
+        let up = test.samples.filter(\.rising).map(\.ms)
+        #expect(up.count >= 20)
+        let mean = up.reduce(0, +) / Double(up.count)
+        #expect(abs(mean - 38.3) < 3, "dithered mean \(mean) ms")
     }
 }
